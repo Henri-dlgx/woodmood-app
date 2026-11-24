@@ -21,6 +21,13 @@
 
     /* ── Header ── */
     .logo{font-size:1.6rem;font-weight:700;color:#fff;text-shadow:0 2px 6px rgba(0,0,0,.5)}
+    /* Serial of the stove this app is connected to, under the logo */
+    .hdr-left{display:flex;flex-direction:column;align-items:flex-start;gap:1px}
+    .stove-serial{font-size:.72rem;color:rgba(255,255,255,.7);white-space:nowrap;
+      text-shadow:0 1px 4px rgba(0,0,0,.6)}
+    .stove-serial b{color:#fff;font-weight:700;letter-spacing:.08em;
+      font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+    .stove-serial[hidden]{display:none}
     .status-badge{display:flex;align-items:center;gap:7px;font-size:.82rem;color:#fff;
       background:rgba(0,0,0,.3);border-radius:20px;padding:6px 14px;cursor:pointer}
     .status-dot{width:11px;height:11px;border-radius:50%;background:#e74c3c;
@@ -243,7 +250,10 @@
 
   <!-- ── Header ── -->
   <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 2px">
-    <div class="logo">WoodMood</div>
+    <div class="hdr-left">
+      <div class="logo">WoodMood</div>
+      <div class="stove-serial" id="stove-serial" hidden>Stove <b id="stove-serial-code"></b></div>
+    </div>
     <div style="display:flex;align-items:center;gap:10px">
       <div class="silence-ctrl" title="Silence mode — pauses log insertions">
         <span class="silence-icon" id="silence-icon">🤫</span>
@@ -843,7 +853,7 @@
 
   <!-- ── Footer ── -->
   <div style="text-align:center;font-size:.72rem;color:rgba(255,255,255,.5);padding-bottom:8px">
-    WoodMood · <span id="footer-serial">—</span><span id="footer-ota"></span>
+    WoodMood · <span id="footer-serial">—</span><span id="footer-uptime"></span><span id="footer-ota"></span>
   </div>
 
 </div>
@@ -1055,6 +1065,7 @@ function saveAndConnect() {
 function connect() {
   const p = connParams();
   prefix = 'WoodMood' + p.serial;
+  showStoveSerial(p.serial);
   setDotState('connecting');
 
   if (client) { try { client.end(true); } catch(e){} }
@@ -1105,6 +1116,7 @@ function connect() {
 
 function disconnect() {
   if (client) { try { client.end(true); } catch(e){} client = null; }
+  showStoveSerial('');
   setDotState('disconnected');
   document.getElementById('conn-card').style.display = '';
   fillForm();
@@ -1113,6 +1125,16 @@ function disconnect() {
 function reconnect() {
   document.getElementById('offline-overlay').classList.remove('show');
   connect();
+}
+
+// Show which stove this app is talking to (header + footer): with several stoves
+// it is the only way to see which one the controls drive. Empty = none.
+function showStoveSerial(serial) {
+  const box = document.getElementById('stove-serial');
+  document.getElementById('stove-serial-code').textContent = serial || '';
+  box.hidden = !serial;
+  document.getElementById('footer-serial').textContent = serial || '—';
+  if (!serial) document.getElementById('footer-uptime').textContent = '';
 }
 
 function setDotState(s) {
@@ -1239,7 +1261,7 @@ function applyFull(d) {
   if (d.system_state  !== undefined) { remoteStateReceived = true; if (!isLocked('system_state')) applySystemState(d.system_state); }
   if (d.uptime !== undefined) {
     const h = Math.floor(d.uptime/3600), m = Math.floor((d.uptime%3600)/60);
-    document.getElementById('footer-serial').textContent = 'up ' + h + 'h ' + m + 'm';
+    document.getElementById('footer-uptime').textContent = '  ·  up ' + h + 'h ' + m + 'm';
   }
   if (d.local_ip && d.local_ip !== '0.0.0.0') {
     const el = document.getElementById('footer-ota');
