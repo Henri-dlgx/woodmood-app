@@ -78,16 +78,18 @@
     body.link-down [data-needs-stove]{opacity:.45;filter:grayscale(.5);cursor:not-allowed;
       transition:opacity .3s,filter .3s}
     body.link-down [data-needs-stove] *{cursor:not-allowed}
-    /* Stop buttons stay live inside a locked area (see sendStop()) */
-    body.link-down [data-needs-stove] [data-always-send]{cursor:pointer}
-    /* Technical Mode: grey everything EXCEPT the Stop buttons. Opacity on the
+    /* [data-unlocked] controls stay usable inside a locked area: the Stop buttons
+       (see sendStop()) and the side pickers, which send nothing */
+    body.link-down [data-needs-stove] [data-unlocked]{cursor:pointer}
+    /* Technical Mode: grey everything EXCEPT the [data-unlocked] controls (Stop
+       buttons, side pickers). Opacity on the
        whole panel can't be undone by a child, so dim level by level around them.
        Browsers without :has() keep the plain whole-panel grey. */
     @supports selector(:has(*)){
       body.link-down #tech-body[data-needs-stove]{opacity:1;filter:none}
-      body.link-down #tech-body > :not(:has([data-always-send])),
-      body.link-down #tech-body > :has([data-always-send]) > :not(:has([data-always-send])),
-      body.link-down #tech-body > :has([data-always-send]) > :has([data-always-send]) > :not([data-always-send]){
+      body.link-down #tech-body > :not(:has([data-unlocked])),
+      body.link-down #tech-body > :has([data-unlocked]) > :not(:has([data-unlocked])),
+      body.link-down #tech-body > :has([data-unlocked]) > :has([data-unlocked]) > :not([data-unlocked]){
         opacity:.45;filter:grayscale(.5);transition:opacity .3s,filter .3s}
     }
     .btn-stop{box-shadow:inset 0 0 0 2px rgba(255,255,255,.35)}
@@ -297,6 +299,12 @@
     /* Small badge shown next to section headers that use active side */
     .side-badge{display:inline-block;background:#8B4513;color:#fff;border-radius:4px;
       font-size:.6rem;padding:1px 7px;margin-left:7px;vertical-align:middle;letter-spacing:.03em}
+    /* Tappable side badge (Manual Motor / Piston Control) */
+    .side-badge.side-toggle{cursor:pointer;user-select:none;font-size:.68rem;padding:3px 9px;
+      border-radius:6px;box-shadow:0 1px 3px rgba(139,69,19,.35);transition:filter .15s}
+    .side-badge.side-toggle:hover{filter:brightness(1.15)}
+    .side-badge.side-toggle.flip{animation:sideflip .3s}
+    @keyframes sideflip{50%{transform:scale(1.18)}}
     .gap-col{display:flex;flex-direction:column;gap:8px}
 
     /* ── Temperature Schedule ── */
@@ -694,8 +702,8 @@
       <div>
         <div class="tech-sec">Active Side</div>
         <div class="side-sel">
-          <div class="side-opt active" id="side-opt-l" onclick="selectSide('l')">◀ LEFT</div>
-          <div class="side-opt"        id="side-opt-r" onclick="selectSide('r')">RIGHT ▶</div>
+          <div class="side-opt active" id="side-opt-l" data-unlocked onclick="selectSide('l')">◀ LEFT</div>
+          <div class="side-opt"        id="side-opt-r" data-unlocked onclick="selectSide('r')">RIGHT ▶</div>
         </div>
         <div class="row-btns" style="margin-top:10px">
           <button class="btn btn-green"  onclick="techUnlockDoor()">🔓 Unlock Door</button>
@@ -924,7 +932,7 @@
 
       <!-- MANUAL MOTOR CONTROL -->
       <div>
-        <div class="tech-sec">Manual Motor Control<span id="motor-side-lbl" class="side-badge">◀ L</span></div>
+        <div class="tech-sec">Manual Motor Control<span id="motor-side-lbl" class="side-badge side-toggle" data-unlocked role="button" tabindex="0" title="Tap to switch side" onclick="toggleTechSide(this)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleTechSide(this)}">◀ L</span></div>
         <div class="tech-field-lbl">Steps</div>
         <input id="motor-steps" class="tech-input" type="number" value="200" min="1" max="9999">
         <div class="row-btns" style="margin-top:10px;margin-bottom:8px">
@@ -932,7 +940,7 @@
           <button class="btn btn-brown" onclick="techMotor('backward')">◀ Backward</button>
         </div>
         <div class="row-btns">
-          <button class="btn btn-gray btn-stop" data-always-send onclick="sendStop('cmd/motor_stop', '1', 'Motor')">⏹ Stop</button>
+          <button class="btn btn-gray btn-stop" data-unlocked onclick="sendStop('cmd/motor_stop', '1', 'Motor')">⏹ Stop</button>
           <button class="btn btn-blue" onclick="publish('cmd/motor_home', mapSide(techSide))">🏠 Home</button>
         </div>
       </div>
@@ -941,13 +949,13 @@
 
       <!-- MANUAL PISTON CONTROL -->
       <div>
-        <div class="tech-sec">Manual Piston Control<span id="piston-side-lbl" class="side-badge">◀ L</span></div>
+        <div class="tech-sec">Manual Piston Control<span id="piston-side-lbl" class="side-badge side-toggle" data-unlocked role="button" tabindex="0" title="Tap to switch side" onclick="toggleTechSide(this)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleTechSide(this)}">◀ L</span></div>
         <div class="row-btns" style="margin-bottom:8px">
           <button class="btn btn-green"  onclick="techPiston('extend')">↑ Extend</button>
           <button class="btn btn-orange" onclick="techPiston('retract')">↓ Retract</button>
         </div>
         <div class="row-btns">
-          <button class="btn btn-gray btn-stop" data-always-send onclick="sendStop('cmd/piston_stop', mapSide(techSide), 'Piston')">⏹ Stop</button>
+          <button class="btn btn-gray btn-stop" data-unlocked onclick="sendStop('cmd/piston_stop', mapSide(techSide), 'Piston')">⏹ Stop</button>
           <button class="btn btn-gray" onclick="techPiston('tare')">⊕ Tare</button>
         </div>
       </div>
@@ -1467,8 +1475,9 @@ function initLinkGuard() {
     if (stoveLive()) return;
     const zone = e.target.closest && e.target.closest('[data-needs-stove]');
     if (!zone) return;
-    // Stop buttons are never locked — see sendStop().
-    if (e.target.closest('[data-always-send]')) return;
+    // Never locked: Stop buttons (see sendStop()) and the side pickers, which
+    // only change which side the next command targets and send nothing.
+    if (e.target.closest('[data-unlocked]')) return;
     if (e.type !== 'touchstart') e.preventDefault();
     e.stopPropagation();
     if (!document.body.classList.contains('link-down')) updateLinkUi();
@@ -2201,6 +2210,14 @@ function selectSide(s) {
     const el = document.getElementById(id);
     if (el) el.textContent = lbl;
   });
+}
+
+// The ◀ L / R ▶ badge on Manual Motor / Piston Control: tap to flip the active
+// side (same as the LEFT/RIGHT selector at the top of Technical Mode).
+function toggleTechSide(el) {
+  selectSide(techSide === 'l' ? 'r' : 'l');
+  if (el) { el.classList.remove('flip'); void el.offsetWidth; el.classList.add('flip'); }
+  showToast('Active side → ' + (techSide === 'l' ? 'Left' : 'Right'));
 }
 
 function techUnlockDoor() {
