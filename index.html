@@ -281,7 +281,8 @@
       <input class="conn-input" id="cfg-port"   placeholder="WSS port  e.g. 8084" type="number"/>
       <input class="conn-input" id="cfg-user"   placeholder="Username"/>
       <input class="conn-input" id="cfg-pass"   placeholder="Password" type="password"/>
-      <select class="conn-input" id="cfg-serial" onchange="updateStdHint()" title="Stove serial"></select>
+      <select class="conn-input" id="cfg-serial" onchange="onSerialPick()" title="Stove serial"></select>
+      <input class="conn-input" id="cfg-serial-custom" placeholder="Type the serial  e.g. JJQF9D" oninput="updateStdHint()" style="display:none"/>
       <button class="btn btn-brown btn-full" onclick="saveAndConnect()">Connect</button>
     </div>
   </div>
@@ -985,14 +986,34 @@ function connParams() {
 // Fleet serials (= the UNIT_* names in HenriLib Secrets.h), same list as the DebugApp.
 const STOVES = ['JJQF9D', 'VEWGAX', 'TEST001', 'TEST002', 'AFNMU3', '87FQ8F', 'MRUNDG', 'C5KA7T'];
 
-// Fill the stove dropdown; a saved serial that isn't in the fleet list is kept as an extra option.
+const SERIAL_OTHER = '__other__';
+
+// Fill the stove dropdown. "Other…" reveals a text box for a serial that isn't in the
+// fleet list; a saved serial that isn't in the list opens with "Other…" pre-filled.
 function fillSerialSelect(current) {
   const sel = document.getElementById('cfg-serial');
-  const list = STOVES.slice();
-  if (current && !list.includes(current)) list.push(current);
+  const custom = document.getElementById('cfg-serial-custom');
   sel.innerHTML = '<option value="">— Pick a stove —</option>'
-    + list.map(function(s) { return '<option value="' + s + '">' + s + '</option>'; }).join('');
-  sel.value = current || '';
+    + STOVES.map(function(s) { return '<option value="' + s + '">' + s + '</option>'; }).join('')
+    + '<option value="' + SERIAL_OTHER + '">Other… (type a serial)</option>';
+  const known = !current || STOVES.includes(current);
+  sel.value = known ? (current || '') : SERIAL_OTHER;
+  custom.value = known ? '' : current;
+  custom.style.display = known ? 'none' : '';
+}
+
+function onSerialPick() {
+  const custom = document.getElementById('cfg-serial-custom');
+  const other = document.getElementById('cfg-serial').value === SERIAL_OTHER;
+  custom.style.display = other ? '' : 'none';
+  if (other) custom.focus();
+  updateStdHint();
+}
+
+// The serial the form currently points at (dropdown pick or typed "Other…" value).
+function formSerial() {
+  const v = document.getElementById('cfg-serial').value;
+  return v === SERIAL_OTHER ? document.getElementById('cfg-serial-custom').value : v;
 }
 
 function fillForm() {
@@ -1019,7 +1040,7 @@ function setMqttStd(isNew) {
 
 function updateStdHint() {
   const isNew  = document.getElementById('cfg-std').checked;
-  const serial = normalizeSerial(document.getElementById('cfg-serial').value) || 'SERIAL';
+  const serial = normalizeSerial(formSerial()) || 'SERIAL';
   const active = client && client.connected;
   const pending = active && (isNew !== isNewStd()) ? ' — press Connect to switch' : '';
   // Show exactly where commands go, so a wrong serial/prefix is visible at a glance.
@@ -1046,7 +1067,7 @@ function saveAndConnect() {
   if (isNew) {
     // Broker/port/username fields are hidden and left as they were, so
     // switching back to OLD restores the previous setup untouched.
-    cfg.serial  = normalizeSerial(document.getElementById('cfg-serial').value);
+    cfg.serial  = normalizeSerial(formSerial());
     cfg.passNew = pass;
     if (!cfg.serial || !cfg.passNew) { alert('Fill in the serial and the stove app password'); return; }
   } else {
@@ -1054,7 +1075,7 @@ function saveAndConnect() {
     cfg.port   = parseInt(document.getElementById('cfg-port').value.trim()) || 8084;
     cfg.user   = document.getElementById('cfg-user').value.trim();
     cfg.pass   = pass;
-    cfg.serial = document.getElementById('cfg-serial').value.trim();
+    cfg.serial = formSerial().trim();
     if (!cfg.broker || !cfg.user || !cfg.serial) { alert('Fill in all fields'); return; }
   }
   localStorage.setItem(LS, JSON.stringify(cfg));
