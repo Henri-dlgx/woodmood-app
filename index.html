@@ -4,14 +4,22 @@
   <meta charset="UTF-8"/>
   <meta name="viewport" content="width=device-width,initial-scale=1"/>
   <title>WoodMood</title>
-  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <meta name="theme-color" content="#5C2E00">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <!-- Pinned: the stove link (reconnects, retain flag, CONNACK refusals) depends on
+       mqtt.js's exact behaviour. Unpinned, unpkg serves whatever was released last. -->
+  <script src="https://unpkg.com/mqtt@5.16.1/dist/mqtt.min.js"></script>
   <style>
     /* ── Base ── */
     *{box-sizing:border-box;margin:0;padding:0}
     body{
       font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
-      background:linear-gradient(135deg,#5C2E00 0%,#8B4513 50%,#D2691E 100%);
-      min-height:100vh;padding:12px;
+      /* Orange on purpose: this is the testing app, and the colour tells it apart
+         from the customer app (black) at a glance. */
+      background:linear-gradient(135deg,#5C2E00 0%,#8B4513 50%,#D2691E 100%) fixed;
+      min-height:100vh;
+      padding:max(12px,env(safe-area-inset-top)) 12px max(12px,env(safe-area-inset-bottom));
     }
     .wrap{max-width:480px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
 
@@ -20,9 +28,11 @@
     .card-warm{background:#CD853F;color:#fff;border-radius:18px;padding:18px;box-shadow:0 4px 20px rgba(0,0,0,.35)}
 
     /* ── Header ── */
-    .logo{font-size:1.6rem;font-weight:700;color:#fff;text-shadow:0 2px 6px rgba(0,0,0,.5)}
+    .logo{color:#949494;display:flex;align-items:center;
+      filter:drop-shadow(0 2px 6px rgba(0,0,0,.5))}
+    .logo svg{height:24px;width:auto;display:block;fill:currentColor}
     /* Serial of the stove this app is connected to, under the logo */
-    .hdr-left{display:flex;flex-direction:column;align-items:flex-start;gap:1px}
+    .hdr-left{display:flex;flex-direction:column;align-items:flex-start;gap:3px}
     .stove-serial{font-size:.72rem;color:rgba(255,255,255,.7);white-space:nowrap;
       text-shadow:0 1px 4px rgba(0,0,0,.6)}
     .stove-serial b{color:#fff;font-weight:700;letter-spacing:.08em;
@@ -35,8 +45,93 @@
     .status-dot.connecting{background:#f39c12;animation:blink .8s infinite alternate}
     .status-dot.connected {background:#f39c12}        /* orange = MQTT ok, no heartbeat */
     .status-dot.alive     {background:#2ecc71;animation:hbpulse 1.2s infinite} /* green = heartbeat */
+    .status-dot.refused   {background:#e74c3c}
     @keyframes blink   {to{opacity:.3}}
     @keyframes hbpulse {50%{opacity:.4}}
+
+    /* ── Stove link bar ──
+       Sticks to the top of the screen until the stove shows a sign of life. Every
+       area marked data-needs-stove is greyed out and blocked at the same time:
+       commands are not retained, so one sent into the void is never applied. */
+    #link-bar{display:none;position:sticky;top:max(6px,env(safe-area-inset-top));z-index:90;
+      background:#e67e22;color:#fff;border-radius:12px;padding:10px 14px 12px;
+      box-shadow:0 4px 16px rgba(0,0,0,.45);overflow:hidden;text-align:center}
+    #link-bar.show{display:block}
+    #link-bar.ok{background:#27ae60}
+    #link-bar.refused{background:#c0392b}
+    #link-bar.nudge{animation:linknudge .4s}
+    .link-row{font-weight:700;font-size:.95rem;letter-spacing:.02em}
+    .link-dots{font-size:1.25em;line-height:0;margin-left:1px}
+    .link-dots span{display:inline-block;animation:linkdot 1.4s infinite}
+    .link-dots span:nth-child(2){animation-delay:.2s}
+    .link-dots span:nth-child(3){animation-delay:.4s}
+    .link-sub{font-size:.76rem;opacity:.92;margin-top:3px;line-height:1.35}
+    .link-sub:empty{display:none}
+    .link-sweep{position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(255,255,255,.25)}
+    .link-sweep::after{content:"";position:absolute;top:0;bottom:0;width:35%;
+      background:rgba(255,255,255,.9);border-radius:2px;animation:linksweep 1.6s ease-in-out infinite}
+    #link-bar.ok .link-dots,#link-bar.ok .link-sweep,
+    #link-bar.refused .link-dots,#link-bar.refused .link-sweep{display:none}
+    @keyframes linkdot  {0%,60%,100%{opacity:.15;transform:translateY(0)} 30%{opacity:1;transform:translateY(-3px)}}
+    @keyframes linksweep{from{left:-35%} to{left:100%}}
+    @keyframes linknudge{20%,60%{transform:translateX(-6px)} 40%,80%{transform:translateX(6px)}}
+    body.link-down [data-needs-stove]{opacity:.45;filter:grayscale(.5);cursor:not-allowed;
+      transition:opacity .3s,filter .3s}
+    body.link-down [data-needs-stove] *{cursor:not-allowed}
+    /* Stop buttons stay live inside a locked area (see sendStop()) */
+    body.link-down [data-needs-stove] [data-always-send]{cursor:pointer}
+    /* Technical Mode: grey everything EXCEPT the Stop buttons. Opacity on the
+       whole panel can't be undone by a child, so dim level by level around them.
+       Browsers without :has() keep the plain whole-panel grey. */
+    @supports selector(:has(*)){
+      body.link-down #tech-body[data-needs-stove]{opacity:1;filter:none}
+      body.link-down #tech-body > :not(:has([data-always-send])),
+      body.link-down #tech-body > :has([data-always-send]) > :not(:has([data-always-send])),
+      body.link-down #tech-body > :has([data-always-send]) > :has([data-always-send]) > :not([data-always-send]){
+        opacity:.45;filter:grayscale(.5);transition:opacity .3s,filter .3s}
+    }
+    .btn-stop{box-shadow:inset 0 0 0 2px rgba(255,255,255,.35)}
+
+    /* ── Live signal chip (header) ──
+       How fresh the last stove message is. "Live" = status/full every second
+       (cmd/live lease held); "Slow" = the stove's 30 s idle cadence. */
+    .status-badge{background:rgba(255,255,255,.1);white-space:nowrap}
+    .live-chip{display:none;align-items:center;gap:4px;font-size:.66rem;font-weight:800;
+      letter-spacing:.08em;color:rgba(255,255,255,.8);border-left:1px solid rgba(255,255,255,.2);
+      padding-left:7px;white-space:nowrap;font-variant-numeric:tabular-nums}
+    .live-chip.show{display:inline-flex}
+    .live-chip i{width:6px;height:6px;border-radius:50%;background:#7f8c8d;flex-shrink:0}
+    .live-chip.live{color:#2ecc71}
+    .live-chip.live i{background:#2ecc71;animation:livepulse 1s infinite}
+    .live-chip.slow{color:#f39c12}
+    .live-chip.slow i{background:#f39c12}
+    @keyframes livepulse{0%{box-shadow:0 0 0 0 rgba(46,204,113,.7)}100%{box-shadow:0 0 0 7px rgba(46,204,113,0)}}
+
+    /* ── Firmware update pill (status/ota) ──
+       Nothing happens on the stove until the pill is tapped and Install is
+       pressed in the #ota-modal window. */
+    .ota-badge{display:none;align-items:center;gap:5px;font-size:.78rem;font-weight:600;color:#fff;
+      background:#1f6fb2;border:0;border-radius:20px;padding:6px 11px;cursor:pointer;white-space:nowrap;
+      font-family:inherit}
+    .ota-badge.show{display:flex}
+    .ota-badge.busy{background:rgba(255,255,255,.12)}
+    .ota-badge.bad{background:#a93226}
+    .ota-badge svg{width:13px;height:13px;flex-shrink:0}
+    .ota-badge.busy svg{animation:blink .8s infinite alternate}
+    .modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);
+      z-index:150;align-items:center;justify-content:center;padding:20px}
+    .modal.show{display:flex}
+    .modal-box{background:#fff;border-radius:18px;padding:22px;max-width:340px;width:100%}
+    .modal-box h3{color:#8B4513;margin-bottom:12px;font-size:1rem}
+    .modal-actions{display:flex;gap:10px}
+    .modal-actions .btn{flex:1}
+    .btn:disabled{opacity:.45;cursor:default;filter:none}
+    .ota-msg{font-size:.86rem;color:#4a3b2e;margin-bottom:10px;line-height:1.4}
+    .ota-notes{font-size:.82rem;color:#5c4a3a;background:#f6efe6;border-radius:10px;
+      padding:8px 10px;margin-bottom:12px;white-space:pre-line}
+    .ota-bar{height:7px;background:#eadccb;border-radius:4px;overflow:hidden;margin:0 0 12px}
+    .ota-bar i{display:block;height:100%;background:#1f6fb2;transition:width .4s}
+    .ota-info{font-size:.78rem;opacity:.75}
 
     /* ── Connection panel ── */
     .conn-input{padding:9px 12px;border:1px solid #d0b08a;border-radius:8px;font-size:.9rem;width:100%}
@@ -171,14 +266,6 @@
       font-size:.82rem;cursor:pointer;color:#666;transition:all .15s;font-weight:500}
     .ins-btn.active{border-color:#8B4513;background:#8B4513;color:#fff;font-weight:700}
 
-    /* ── Offline overlay ── */
-    #offline-overlay{display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);
-      z-index:100;align-items:center;justify-content:center}
-    #offline-overlay.show{display:flex}
-    .offline-box{background:#fff;border-radius:18px;padding:24px;max-width:300px;text-align:center}
-    .offline-box h2{color:#c0392b;margin-bottom:8px}
-    .offline-box p{font-size:.88rem;color:#555;margin-bottom:16px}
-
     /* ── Misc ── */
     .section-title{font-size:.75rem;font-weight:700;color:#8B4513;text-transform:uppercase;
       letter-spacing:.07em;margin-bottom:12px}
@@ -245,23 +332,45 @@
     .heap-val{font-weight:700;white-space:nowrap;min-width:48px;text-align:right}
   </style>
 </head>
-<body>
+<body class="link-down">
 <div class="wrap">
 
+  <!-- ── Stove link bar (see updateLinkUi()) ── -->
+  <div id="link-bar" role="status" aria-live="polite">
+    <div class="link-row"><span id="link-text">Connecting to stove</span><span class="link-dots"><span>.</span><span>.</span><span>.</span></span></div>
+    <div class="link-sub" id="link-sub"></div>
+    <div class="link-sweep"></div>
+  </div>
+
   <!-- ── Header ── -->
-  <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 2px">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 2px">
     <div class="hdr-left">
-      <div class="logo">WoodMood</div>
+      <div class="logo">
+        <svg viewBox="0 0 415.885 92.604" role="img" aria-label="WoodMood">
+          <path d="M7.999,0L39.76,0C45.67,0 53.161,4.791 56.492,10.7L96.634,81.904C99.965,87.813 97.875,92.604 91.966,92.604L60.205,92.604C54.295,92.604 46.804,87.813 43.473,81.904L3.331,10.7C0,4.791 2.09,0 7.999,0Z"/>
+          <path d="M67.658,0L99.589,0C105.499,0 113.001,4.791 116.345,10.7L156.643,81.904C159.987,87.813 157.908,92.604 151.999,92.604L120.068,92.604C114.158,92.604 106.656,87.813 103.312,81.904L63.014,10.7C59.67,4.791 61.749,0 67.658,0Z"/>
+          <path d="M218.053,0L249.885,0C255.794,0 257.879,4.791 254.542,10.7L214.332,81.904C210.995,87.813 203.499,92.604 197.589,92.604L165.757,92.604C159.848,92.604 157.763,87.813 161.1,81.904L201.31,10.7C204.647,4.791 212.143,0 218.053,0Z"/>
+          <path d="M276.453,0L308.272,0C314.182,0 316.265,4.791 312.924,10.7L272.676,81.904C269.336,87.813 261.837,92.604 255.928,92.604L224.108,92.604C218.199,92.604 216.116,87.813 219.457,81.904L259.705,10.7C263.045,4.791 270.543,0 276.453,0Z"/>
+          <path d="M323.848,0L355.634,0C361.543,0 369.037,4.791 372.372,10.7L412.551,81.904C415.885,87.813 413.798,92.604 407.888,92.604L376.102,92.604C370.193,92.604 362.699,87.813 359.365,81.904L319.186,10.7C315.851,4.791 317.938,0 323.848,0Z"/>
+        </svg>
+      </div>
       <div class="stove-serial" id="stove-serial" hidden>Stove <b id="stove-serial-code"></b></div>
     </div>
-    <div style="display:flex;align-items:center;gap:10px">
-      <div class="silence-ctrl" title="Silence mode — pauses log insertions">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end">
+      <!-- Stove firmware update: shown only when status/ota announces one -->
+      <button class="ota-badge" id="ota-badge" onclick="otaOpen()" aria-label="Firmware update available">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+        <span id="ota-badge-txt">Update</span>
+      </button>
+      <div class="silence-ctrl" title="Silence mode — pauses log insertions" data-needs-stove>
         <span class="silence-icon" id="silence-icon">🤫</span>
         <label class="tgl"><input type="checkbox" id="silence-toggle" onchange="setSilenceMode(this.checked)"><span class="tgl-sl"></span></label>
       </div>
       <div class="status-badge" onclick="toggleConnPanel()">
         <div class="status-dot" id="status-dot"></div>
         <span id="status-label">Disconnected</span>
+        <!-- Live signal: age of the last stove status (see renderLiveChip()) -->
+        <span class="live-chip" id="live-chip"><i></i><span id="live-chip-txt">—</span></span>
       </div>
     </div>
   </div>
@@ -288,12 +397,12 @@
   </div>
 
   <!-- ── System state ── -->
-  <div id="sys-state-card" class="card" style="padding:12px">
+  <div id="sys-state-card" class="card" style="padding:12px" data-needs-stove>
     <button class="sys-btn startup" id="sys-btn" onclick="sysButtonClick()">Startup</button>
   </div>
 
   <!-- ── Fault banner ── -->
-  <div id="fault-banner">
+  <div id="fault-banner" data-needs-stove>
     <div class="fault-title">⚠️ FAULT DETECTED</div>
     <div class="fault-side-badge" id="fault-side-badge">— Side</div>
     <div class="fault-msg" id="fault-msg-text">Log stuck in trapdoor — follow the steps below</div>
@@ -327,7 +436,7 @@
         <div class="temp-small-label" id="ble-room-label">Current temperature</div>
       </div>
       <div class="main-temp-half">
-        <div class="wanted-controls">
+        <div class="wanted-controls" data-needs-stove>
           <button class="adj-btn" onclick="adjustRoom(-1)">−</button>
           <div id="room-val">T3</div>
           <button class="adj-btn" onclick="adjustRoom(+1)">+</button>
@@ -354,7 +463,7 @@
         <div class="cart-title">Left</div>
         <div class="bars" id="bars-left"></div>
         <div class="cart-count" id="count-left">—</div>
-        <div class="cart-btn-stack">
+        <div class="cart-btn-stack" data-needs-stove>
           <button class="btn btn-green"  onclick="unlockDoor('l')">Unlock</button>
           <button class="btn btn-orange" onclick="publish('cmd/motor_home',mapSide('l'))">Rewind</button>
           <button class="btn btn-brown"  onclick="updateLogCount('l')">Update log count</button>
@@ -373,7 +482,7 @@
         <div class="cart-title">Right</div>
         <div class="bars" id="bars-right"></div>
         <div class="cart-count" id="count-right">—</div>
-        <div class="cart-btn-stack">
+        <div class="cart-btn-stack" data-needs-stove>
           <button class="btn btn-green"  onclick="unlockDoor('r')">Unlock</button>
           <button class="btn btn-orange" onclick="publish('cmd/motor_home',mapSide('r'))">Rewind</button>
           <button class="btn btn-brown"  onclick="updateLogCount('r')">Update log count</button>
@@ -396,7 +505,7 @@
       <!-- Maintenance alerts -->
       <div>
         <div class="settings-section">Maintenance Alerts</div>
-        <div class="gap-col">
+        <div class="gap-col" data-needs-stove>
           <div class="alert-row">
             <div class="alert-fields">
               <input type="email" id="alert-email-1" placeholder="Email address"/>
@@ -466,7 +575,7 @@
       <!-- Maintenance reminders -->
       <div>
         <div class="settings-section">Maintenance Reminders</div>
-        <div class="gap-col">
+        <div class="gap-col" data-needs-stove>
           <div class="maint-row">
             <span class="maint-lbl">Replace Joint</span>
             <span class="maint-val" id="joint-days">— days</span>
@@ -488,7 +597,7 @@
       <!-- House parameters -->
       <div>
         <div class="settings-section">House Parameters</div>
-        <div class="gap-col">
+        <div class="gap-col" data-needs-stove>
           <div class="param-row">
             <label>Size</label>
             <input type="number" id="house-size" placeholder="Volume" min="0"/>
@@ -511,7 +620,7 @@
       <!-- Room sensor (Bluetooth) -->
       <div>
         <div class="settings-section">Room Sensor (Bluetooth)</div>
-        <div class="gap-col">
+        <div class="gap-col" data-needs-stove>
           <div style="font-size:.82rem;color:#777">Paste the Xiaomi thermometer's MAC address and bind key (from the Xiaomi Cloud tokens extractor) to connect a stock-firmware sensor. Re-pairing the sensor in Mi Home generates a new key.</div>
           <input type="text" id="room-sensor-cfg" autocomplete="off" spellcheck="false" placeholder="MAC + key, e.g. A4:C1:38:B7:C0:40 af3dbf6ccf5cdf967a415b5b986ca8ee" style="width:100%;box-sizing:border-box;font-family:monospace;font-size:.78rem"/>
           <button class="btn btn-brown btn-sm btn-full" onclick="saveRoomSensorConfig()">Connect sensor</button>
@@ -520,6 +629,20 @@
       </div>
 
       <div class="divider"></div>
+
+      <!-- Stove firmware (status/ota). Hidden on firmware without the update
+           client (no status/ota received). -->
+      <div id="ota-settings" style="display:none">
+        <div class="settings-section">Stove Firmware</div>
+        <div class="gap-col" data-needs-stove>
+          <div class="maint-row">
+            <span style="flex:1"><span id="ota-cur">—</span><br><span class="ota-info" id="ota-cur-sub"></span></span>
+            <button class="btn btn-brown btn-sm" style="flex:none" id="ota-check-btn" onclick="otaCheck()">Check</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="divider" id="ota-settings-div" style="display:none"></div>
 
       <!-- Disconnect -->
       <button class="btn btn-gray btn-full" onclick="disconnect()">Disconnect</button>
@@ -534,7 +657,7 @@
       <span class="arrow" id="options-arrow">▼</span>
     </div>
     <div class="settings-body" id="options-body">
-      <div>
+      <div data-needs-stove>
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px">
           <span style="font-size:.85rem;font-weight:600;color:#5a3015">Enable Schedule</span>
           <label class="tgl"><input type="checkbox" id="tog-sched-enable" onchange="setSchedEnabled(this.checked)"><span class="tgl-sl"></span></label>
@@ -565,7 +688,7 @@
       <span style="font-weight:700;color:#8B4513">⚙ Technical Mode</span>
       <span class="arrow" id="tech-arrow">▼</span>
     </div>
-    <div class="settings-body" id="tech-body">
+    <div class="settings-body" id="tech-body" data-needs-stove>
 
       <!-- SIDE SELECTOR -->
       <div>
@@ -809,7 +932,7 @@
           <button class="btn btn-brown" onclick="techMotor('backward')">◀ Backward</button>
         </div>
         <div class="row-btns">
-          <button class="btn btn-gray" onclick="publish('cmd/motor_stop','1')">⏹ Stop</button>
+          <button class="btn btn-gray btn-stop" data-always-send onclick="sendStop('cmd/motor_stop', '1', 'Motor')">⏹ Stop</button>
           <button class="btn btn-blue" onclick="publish('cmd/motor_home', mapSide(techSide))">🏠 Home</button>
         </div>
       </div>
@@ -824,7 +947,7 @@
           <button class="btn btn-orange" onclick="techPiston('retract')">↓ Retract</button>
         </div>
         <div class="row-btns">
-          <button class="btn btn-gray" onclick="techPiston('stop')">⏹ Stop</button>
+          <button class="btn btn-gray btn-stop" data-always-send onclick="sendStop('cmd/piston_stop', mapSide(techSide), 'Piston')">⏹ Stop</button>
           <button class="btn btn-gray" onclick="techPiston('tare')">⊕ Tare</button>
         </div>
       </div>
@@ -846,7 +969,7 @@
         <div class="tech-sec">System Control</div>
         <button class="btn btn-red btn-full" onclick="techReset()">↺ Reset ESP32</button>
         <p style="font-size:.72rem;color:#aaa;margin-top:8px;text-align:center">Warning: This will restart the controller</p>
-        <p style="font-size:.7rem;color:#bbb;margin-top:4px;text-align:center">Version · Mar 2026</p>
+        <p style="font-size:.7rem;color:#bbb;margin-top:4px;text-align:center">App version · Dec 2026</p>
       </div>
 
     </div>
@@ -862,12 +985,14 @@
 <!-- ── Toast ── -->
 <div id="toast"></div>
 
-<!-- ── Offline overlay ── -->
-<div id="offline-overlay">
-  <div class="offline-box">
-    <h2>Disconnected</h2>
-    <p>Lost connection to broker.<br>Reconnecting automatically…</p>
-    <button class="btn btn-brown btn-full" onclick="reconnect()">Retry now</button>
+<!-- ── Stove firmware update window (opened from the pill) ── -->
+<div id="ota-modal" class="modal" onclick="if(event.target===this)otaClose()">
+  <div class="modal-box">
+    <h3 id="ota-title">Update available</h3>
+    <div class="ota-msg" id="ota-msg"></div>
+    <div class="ota-notes" id="ota-notes" style="display:none"></div>
+    <div class="ota-bar" id="ota-bar" style="display:none"><i id="ota-bar-fill" style="width:0"></i></div>
+    <div class="modal-actions" id="ota-actions"></div>
   </div>
 </div>
 
@@ -901,9 +1026,12 @@ let cfg              = JSON.parse(localStorage.getItem(LS) || '{}');
 let client           = null;
 let prefix           = '';
 let roomTemp         = 20;
-let lastHbTime       = 0;
-let hbTimer          = null;
-let offlineTimer     = null;
+// stoveSeenMs  : last proof of life from the stove — a NON-retained heartbeat
+//                (every 10 s) or status/full, see markStoveSeen(). Opens the
+//                command lock (updateLinkUi()).
+// lastStatusMs : last non-retained status/full, drives the live signal chip.
+let stoveSeenMs      = 0;
+let lastStatusMs     = 0;
 let settingsOpen     = false;
 let systemState      = 'startup';   // startup | auto | cooldown | fault
 let faultSide            = null;    // 'l' | 'r'
@@ -955,6 +1083,7 @@ window.addEventListener('load', () => {
   } else {
     fillForm();   // first run: show the OLD/NEW switch in its saved/default state
   }
+  initLinkGuard();
   renderBars('left',  0);
   renderBars('right', 0);
   document.getElementById('room-val').textContent = tempToLabel(roomTemp);
@@ -1087,25 +1216,35 @@ function connect() {
   const p = connParams();
   prefix = 'WoodMood' + p.serial;
   showStoveSerial(p.serial);
-  setDotState('connecting');
+  // New connection, possibly to another stove: the previous proof of life,
+  // live lease and firmware status mean nothing any more.
+  stoveSeenMs     = 0;
+  lastStatusMs    = 0;
+  linkUpSince     = 0;
+  liveLeaseSentMs = 0;
+  linkRefused     = false;
+  otaStatus       = null;
+  clearTimeout(refusedRetry);
 
   if (client) { try { client.end(true); } catch(e){} }
 
-  client = mqtt.connect(`wss://${p.broker}:${p.port}/mqtt`, {
+  const c = client = mqtt.connect(`wss://${p.broker}:${p.port}/mqtt`, {
     username:        p.user,
     password:        p.pass,
     clientId:        'woodmood-web-' + Math.random().toString(16).substr(2,8),
-    keepalive:       60,
+    keepalive:       30,
     reconnectPeriod: 5000,
     connectTimeout:  10000,
     rejectUnauthorized: false
   });
 
+  updateLinkUi();
+  renderOta();
+
   client.on('connect', () => {
-    setDotState('connected');   // orange — waiting for heartbeat
-    clearTimeout(offlineTimer);
-    offlineTimer = null;
-    document.getElementById('offline-overlay').classList.remove('show');
+    linkRefused = false;
+    clearTimeout(refusedRetry);
+    updateLinkUi();   // orange — broker OK, waiting for the stove
     client.subscribe(prefix + '/status/#');
     client.subscribe(prefix + '/schedule');
     // NOTE: schedule enable/disable is NOT re-pushed here. The firmware persists
@@ -1130,22 +1269,43 @@ function connect() {
   });
 
   client.on('message',   onMessage);
-  client.on('offline',   () => { setDotState('disconnected'); showOffline(); });
-  client.on('error',     () => { setDotState('disconnected'); });
-  client.on('reconnect', () => { setDotState('connecting');   });
+  client.on('offline',   updateLinkUi);
+  client.on('close',     updateLinkUi);
+  client.on('error',     (err) => {
+    // Surface the real reason (e.g. "Connection refused: Not authorized" for bad
+    // credentials) instead of silently showing "Disconnected".
+    const reason = (err && err.message) ? err.message : String(err);
+    console.error('[MQTT] connection error:', reason, err);
+    showToast('MQTT error: ' + reason);
+    // Refused by the broker (CONNACK code): mqtt.js 5 then NEVER retries on its
+    // own, so a passing "Server unavailable" would leave the app stuck on
+    // "Connecting to server…". Retry ourselves — slowly for refused credentials
+    // (fixed on the server in the meantime), at the normal pace otherwise.
+    const rc = (err && typeof err.code === 'number') ? err.code : 0;
+    if (rc > 0 && !c.connected) {
+      linkRefused = AUTH_REFUSED_CODES.includes(rc);
+      clearTimeout(refusedRetry);
+      refusedRetry = setTimeout(() => {
+        if (client === c && !c.connected) { try { c.reconnect(); } catch (e) {} }
+      }, linkRefused ? REFUSED_RETRY_MS : 5000);
+    }
+    updateLinkUi();
+  });
+  client.on('reconnect', updateLinkUi);
 }
 
 function disconnect() {
   if (client) { try { client.end(true); } catch(e){} client = null; }
+  stoveSeenMs  = 0;
+  lastStatusMs = 0;
+  linkRefused  = false;
+  otaStatus    = null;
+  clearTimeout(refusedRetry);
   showStoveSerial('');
-  setDotState('disconnected');
+  updateLinkUi();
+  renderOta();
   document.getElementById('conn-card').style.display = '';
   fillForm();
-}
-
-function reconnect() {
-  document.getElementById('offline-overlay').classList.remove('show');
-  connect();
 }
 
 // Show which stove this app is talking to (header + footer): with several stoves
@@ -1162,26 +1322,242 @@ function setDotState(s) {
   const dot   = document.getElementById('status-dot');
   const label = document.getElementById('status-label');
   dot.className = 'status-dot';
-  if      (s === 'connecting') { dot.classList.add('connecting'); label.textContent = 'Connecting…';  }
-  else if (s === 'connected')  { dot.classList.add('connected');  label.textContent = 'Connected';    }
-  else if (s === 'alive')      { dot.classList.add('alive');      label.textContent = 'Connected';    }
-  else                         {                                  label.textContent = 'Disconnected'; }
+  if      (s === 'connecting') { dot.classList.add('connecting'); label.textContent = 'Connecting…';          }
+  else if (s === 'waiting')    { dot.classList.add('connected');  label.textContent = 'Waiting for stove…';   }
+  else if (s === 'connected')  { dot.classList.add('connected');  label.textContent = 'Stove offline';        }
+  else if (s === 'refused')    { dot.classList.add('refused');    label.textContent = 'Login refused';        }
+  else if (s === 'alive')      { dot.classList.add('alive');      label.textContent = 'Connected';            }
+  else                         {                                  label.textContent = 'Disconnected';         }
 }
 
-function showOffline() {
-  if (lastHbTime === 0 || offlineTimer) return;
-  offlineTimer = setTimeout(() => {
-    offlineTimer = null;
-    document.getElementById('offline-overlay').classList.add('show');
-  }, 5000);
+// ============================================================
+// STOVE LINK — "Connecting…" bar and command lock
+// ============================================================
+// Being connected to the broker does NOT prove the stove is listening: cmd/…
+// topics are not retained, so a command published while the stove is offline —
+// or before it has answered right after the app opens — is lost with no error.
+// Until the stove has shown a recent sign of life the app shows a sticky
+// "Connecting to stove…" bar and blocks every area marked data-needs-stove
+// (and publish() refuses as a backstop).
+//
+// Proof of life = heartbeat (every 10 s) or status/full, NOT retained. Retained
+// messages (status/online, schedule, motor_cfg…) are replayed by the broker on
+// every connect and prove nothing.
+const STOVE_STALE_MS     = 25000;  // 2 missed heartbeats + margin
+const STOVE_SLOW_HINT_MS = 30000;  // past this, explain what to check
+const LINK_OK_FLASH_MS   = 1800;   // "Stove connected" before hiding the bar
+const LINK_WAIT_TOAST    = 'Hold on — connecting to the stove…';
+const RESUME_PROBE_MS    = 12000;  // back on screen: delay before a forced reconnect
+const AUTH_REFUSED_CODES = [4, 5, 134, 135];  // CONNACK: bad credentials (MQTT 3.1.1 / 5)
+const REFUSED_RETRY_MS   = 30000;  // refused credentials: still retry, slowly
+
+let linkWaitSince = 0;     // start of the current wait (0 = link OK)
+let linkUpSince   = 0;     // link OK since… (0 = not up)
+let linkOkTimer   = null;
+let resumeProbe   = null;
+let linkRefused   = false; // the broker refused this serial / password
+let refusedRetry  = null;
+
+function stoveLive() {
+  return !!(client && client.connected) &&
+         stoveSeenMs > 0 && (Date.now() - stoveSeenMs) < STOVE_STALE_MS;
+}
+
+function markStoveSeen() {
+  const wasLive = stoveLive();
+  stoveSeenMs = Date.now();
+  clearTimeout(resumeProbe);
+  resumeProbe = null;
+  if (!linkUpSince) updateLinkUi();   // offline → online: show it at once
+  // Stove (back) online: it may have rebooted and lost the lease, so resend it
+  // now. Otherwise every heartbeat (10 s) is the renewal clock.
+  renewLiveLease(!wasLive);
+}
+
+function updateLinkUi() {
+  const bar    = document.getElementById('link-bar');
+  const text   = document.getElementById('link-text');
+  const sub    = document.getElementById('link-sub');
+  const broker = !!(client && client.connected);
+  const live   = stoveLive();
+
+  document.body.classList.toggle('link-down', !live);
+  renderLiveChip();
+
+  // Not logged in yet: the connection panel does the talking, no bar.
+  if (!client) {
+    setDotState('disconnected');
+    clearTimeout(linkOkTimer);
+    bar.classList.remove('show', 'ok', 'refused');
+    linkWaitSince = 0;
+    linkUpSince   = 0;
+    return;
+  }
+
+  if (live) {
+    setDotState('alive');
+    if (!linkUpSince) {
+      linkUpSince = Date.now();
+      // The bar was showing: confirm briefly before removing it.
+      if (bar.classList.contains('show')) {
+        const toast = document.getElementById('toast');
+        if (toast.textContent === LINK_WAIT_TOAST) toast.classList.remove('show');
+        bar.classList.remove('refused');
+        bar.classList.add('ok');
+        text.textContent = 'Stove connected';
+        sub.textContent  = '';
+        clearTimeout(linkOkTimer);
+        linkOkTimer = setTimeout(() => bar.classList.remove('show', 'ok'), LINK_OK_FLASH_MS);
+      }
+      renderOta();
+    }
+    linkWaitSince = 0;
+    return;
+  }
+
+  if (linkUpSince) renderOta();   // online → offline: hide a possibly stale update pill
+  linkUpSince = 0;
+  if (!linkWaitSince) linkWaitSince = Date.now();
+  const slow = (Date.now() - linkWaitSince) >= STOVE_SLOW_HINT_MS;
+  // The first seconds of waiting are normal (next heartbeat within 10 s):
+  // "offline" only once the wait is abnormal.
+  setDotState(linkRefused ? 'refused' : !broker ? 'connecting' : slow ? 'connected' : 'waiting');
+  clearTimeout(linkOkTimer);
+  bar.classList.remove('ok');
+  bar.classList.toggle('refused', linkRefused);
+  bar.classList.add('show');
+
+  if (linkRefused) {
+    // Not a network problem — say so, rather than sending the user off to check
+    // the router when it is the password.
+    text.textContent = 'Login refused';
+    sub.textContent  = 'The broker refuses these credentials. Tap the status pill to check the serial and password.';
+  } else if (!broker) {
+    text.textContent = 'Connecting to server';
+    sub.textContent  = slow
+      ? 'No network? Check this device\'s internet connection.'
+      : 'Controls unlock as soon as the stove answers.';
+  } else {
+    text.textContent = 'Connecting to stove';
+    sub.textContent  = slow
+      ? 'The stove is not answering. Check it is powered and its internet box is up. Sending to ' + prefix + '/cmd/…'
+      : 'Controls unlock as soon as the stove answers.';
+  }
+}
+
+// A tap on a locked area: shake the bar to show why.
+function nudgeLinkBar() {
+  const bar = document.getElementById('link-bar');
+  if (!client) { showToast('Connect to a stove first'); return; }
+  bar.classList.remove('nudge');
+  void bar.offsetWidth;   // restart the animation
+  bar.classList.add('nudge');
+  showToast(LINK_WAIT_TOAST);
+}
+
+function initLinkGuard() {
+  // Block every interaction inside a data-needs-stove area while the stove is
+  // not live. Capture phase on window: the event is stopped before it reaches
+  // the inline onclick/onchange handlers. pointerdown does not stop native
+  // scrolling. touchstart is listened to as well (passive, so no
+  // preventDefault) so the schedule curve cannot be dragged on phones.
+  // Tests stoveLive() rather than the body class, which is only refreshed once
+  // a second — in that window a tap would get past the lock.
+  const block = (e) => {
+    if (stoveLive()) return;
+    const zone = e.target.closest && e.target.closest('[data-needs-stove]');
+    if (!zone) return;
+    // Stop buttons are never locked — see sendStop().
+    if (e.target.closest('[data-always-send]')) return;
+    if (e.type !== 'touchstart') e.preventDefault();
+    e.stopPropagation();
+    if (!document.body.classList.contains('link-down')) updateLinkUi();
+    if (e.type === 'focusin' && e.target.blur) e.target.blur();
+    if (e.type === 'click' || (e.type === 'keydown' && (e.key === 'Enter' || e.key === ' '))) nudgeLinkBar();
+  };
+  ['click', 'pointerdown', 'mousedown', 'keydown', 'focusin', 'change', 'input']
+    .forEach(t => window.addEventListener(t, block, true));
+  window.addEventListener('touchstart', block, { capture: true, passive: true });
+
+  setInterval(updateLinkUi, 1000);
+
+  // Back on screen: the phone has often killed the socket without mqtt.js
+  // knowing yet. Re-evaluate at once — the bar comes back if the last sign of
+  // life is too old — then force a fresh connect() if no heartbeat arrives
+  // quickly. connect() rather than client.reconnect(): on a client that still
+  // believes it is connected, mqtt.js 5 first closes politely over the dead
+  // socket and can stall there.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    updateLinkUi();
+    // Restart live mode straight away (the lease may have expired while the
+    // app was hidden). If the stove is not live yet, markStoveSeen() does it.
+    renewLiveLease(true);
+    if (!client || stoveLive()) return;
+    clearTimeout(resumeProbe);
+    resumeProbe = setTimeout(() => {
+      resumeProbe = null;
+      if (client && client.connected && !stoveLive()) connect();
+    }, RESUME_PROBE_MS);
+  });
+  // Network back (Wi-Fi ↔ mobile data switch): don't wait for the keepalive to
+  // notice the old socket is dead.
+  window.addEventListener('online', () => {
+    if (client && !stoveLive()) connect();
+  });
+  updateLinkUi();
+}
+
+// ============================================================
+// LIVE MODE WHILE THE APP IS ON SCREEN
+// ============================================================
+// Outside live mode the stove only sends status/full every 30 s (EMQX quota), so
+// temperatures look frozen. While the app is visible it asks for status/full
+// every second through cmd/live, as a short LEASE that keeps being renewed:
+// "2" = 2 minutes, resent every minute.
+// - Never "0" on close: a phone suspends the page without warning (the message
+//   would not leave), and "0" would cut live mode for ANOTHER phone watching the
+//   same stove. We just stop renewing; the stove drops back to 30 s within 2 min.
+// - Never "1": the firmware reads "1" as 30 minutes, not 1.
+// Firmware without cmd/live ignores it (and already publishes every second).
+const LIVE_LEASE_MIN  = 2;      // minutes asked for on every send
+const LIVE_RENEW_MS   = 60000;  // renewal, well before expiry
+let   liveLeaseSentMs = 0;      // last cmd/live sent (0 = none on this client)
+
+function renewLiveLease(force) {
+  if (document.visibilityState !== 'visible') return;
+  if (!stoveLive()) return;   // not retained: lost if the stove is not listening
+  if (!force && Date.now() - liveLeaseSentMs < LIVE_RENEW_MS) return;
+  client.publish(prefix + '/cmd/live', String(LIVE_LEASE_MIN), { qos:1 });
+  liveLeaseSentMs = Date.now();
+}
+
+// Header chip: how fresh the stove's data is. ≤ 3 s = Live (1 Hz status/full),
+// otherwise the age of the last status, so a frozen value is never mistaken for
+// a current one.
+function renderLiveChip() {
+  const chip = document.getElementById('live-chip');
+  const txt  = document.getElementById('live-chip-txt');
+  if (!chip) return;
+  const show = stoveLive() && lastStatusMs > 0;
+  chip.classList.toggle('show', show);
+  if (!show) return;
+  const age = Math.max(0, Math.round((Date.now() - lastStatusMs) / 1000));
+  const live = age <= 3;
+  chip.classList.toggle('live', live);
+  chip.classList.toggle('slow', !live);
+  txt.textContent = live ? 'LIVE' : age + ' s';
+  chip.parentElement.title = live ? 'Live — the stove sends its status every second'
+                    : 'Last status ' + age + ' s ago (the stove is in its 30 s idle cadence)';
 }
 
 // ============================================================
 // MQTT MESSAGES
 // ============================================================
-function onMessage(topic, payloadBuf) {
-  const payload = payloadBuf.toString();
-  const sub     = topic.replace(prefix + '/', '');
+function onMessage(topic, payloadBuf, packet) {
+  const payload  = payloadBuf.toString();
+  const retained = !!(packet && packet.retain);
+  const sub      = topic.replace(prefix + '/', '');
 
   if (sub === 'schedule') {
     try {
@@ -1196,15 +1572,20 @@ function onMessage(topic, payloadBuf) {
   }
 
   if (sub === 'status/heartbeat') {
+    if (retained) return;   // a heartbeat replayed by the broker proves nothing
+    markStoveSeen();        // before publish(): this is what opens the lock
     publish('cmd/heartbeat_ack', '1');
-    lastHbTime = Date.now();
-    setDotState('alive');
-    clearTimeout(hbTimer);
-    hbTimer = setTimeout(() => setDotState('connected'), 31000);
     return;
   }
 
-  if (sub === 'status/full')       { try { applyFull(JSON.parse(payload)); } catch(e){} return; }
+  if (sub === 'status/full') {
+    if (!retained) { markStoveSeen(); lastStatusMs = Date.now(); renderLiveChip(); }
+    try { applyFull(JSON.parse(payload)); } catch(e){}
+    return;
+  }
+  // Firmware update state {state, build, ver, avail, aver, notes, pct, why, err,
+  // last}, published (retained) by OtaManager on every change.
+  if (sub === 'status/ota')        { applyOta(payload); return; }
   if (sub === 'status/fault_msg')  { setFaultMsg(payload);      return; }
   // TEMPORARY TUNING BLOCK — retained echo of the main-fan air-break settings.
   if (sub === 'status/airbreak')   { try { applyAirBreak_status(JSON.parse(payload)); } catch(e){} return; }
@@ -1413,28 +1794,30 @@ function sysButtonClick() {
       ? 'Stove is hot (' + Math.round(stoveTemp) + '°). Switch to cooldown?'
       : 'Stove is cold. Turn off system?';
     if (!confirm(msg)) return;
+    // Time spent on confirm() can make the proof of life too old: publish()
+    // then refuses and the display is left untouched.
+    if (!publish('cmd/cooldown', '1')) return;
     inCooldown = true;
     lockField('system_state');
-    publish('cmd/cooldown', '1');
     applySystemState(hot ? 'cooldown' : 'standby');
   } else if (btnState === 'auto' || btnState === 'active') {
     if (!confirm('Switch to cooldown mode?')) return;
+    if (!publish('cmd/cooldown', '1')) return;
     inCooldown = true;
     lockField('system_state');
-    publish('cmd/cooldown', '1');
     applySystemState('cooldown');
   } else if (btnState === 'cooldown') {
     if (!confirm('Cancel cooldown and return to automatic operation?')) return;
+    if (!publish('cmd/cooldown', '0')) return;
     inCooldown = false;
     lockField('system_state');
-    publish('cmd/cooldown', '0');
     applySystemState('auto');
   } else if (btnState === 'standby') {
     // No confirm needed — button already reads "Off — Press to Start".
     // The user explicitly tapped it; an extra dialog just adds friction and
     // widens the timing window where a QoS-1 duplicate cooldown can slip through.
+    if (!publish('cmd/start', '1')) return;
     lockField('system_state');
-    publish('cmd/start', '1');
     publish('cmd/auto_insert_en', '1');
     lockField('auto_insert');
     techAutoInsertOn = true;
@@ -1508,7 +1891,7 @@ function renderFaultPhase() {
 
 function faultUnlockDoor() {
   const side = faultSide || 'l';
-  publish('cmd/door_' + side, '1');
+  if (!publish('cmd/door_' + side, '1')) return;   // no countdown for a door that never unlocked
   showToast('Unlocking ' + (side === 'r' ? 'Right' : 'Left') + ' door…');
   // Start 10-s local countdown (moves to phase 3 when done)
   clearFaultCountdown();
@@ -1561,11 +1944,192 @@ function renderBars(side, count) {
 // COMMANDS
 // ============================================================
 function publish(subtopic, payload) {
-  if (!client || !client.connected) { alert('Not connected to broker'); return; }
+  // Backstop behind the UI lock: a non-retained command sent while the stove is
+  // not live would be lost silently. Returns false when refused.
+  if (!stoveLive()) { nudgeLinkBar(); return false; }
   client.publish(prefix + '/' + subtopic, String(payload), { qos:1 });
+  return true;
 }
 
 function mapSide(s) { return SWAP_SIDES ? (s === 'l' ? 'r' : 'l') : s; }
+
+// Stop commands skip the stove lock: if the stove's signal lapses while a motor
+// or piston is moving, Stop must still be tappable. A Stop the stove never hears
+// costs nothing, so it is always sent while a client exists — mqtt.js queues
+// QoS 1 messages while the socket is down and delivers them on reconnect.
+function sendStop(subtopic, payload, what) {
+  if (!client) { showToast('Not connected — ' + what + ' Stop not sent'); return; }
+  client.publish(prefix + '/' + subtopic, String(payload), { qos:1 });
+  const side = techSide === 'l' ? 'Left' : 'Right';
+  showToast(what + ' Stop — ' + side + (stoveLive() ? '' : ' (stove not confirmed online)'));
+}
+
+// ============================================================
+// STOVE FIRMWARE UPDATE (status/ota ← OtaManager, cmd/ota →)
+// ============================================================
+// The stove knows by itself whether it needs an update (signed manifest read at
+// boot, then every 12 h): "avail > build" = a newer version is waiting. It
+// downloads and installs NOTHING until it receives cmd/ota install — sent only
+// by the Install button of the window opened from the pill. Then, on the stove:
+//   wait_idle → downloading (stove still, even hot) → staged
+//   → waits for: stopped by the user, < 50 °C, doors closed, 08:00–21:00
+//   → rebooting → trial (checks, 1–5 min) → confirmed | rolled_back
+// It never relights by itself after installing.
+let otaStatus   = null;    // last status/ota (object), null = firmware without the client
+let otaSentMs   = 0;       // last send (buttons disabled for 4 s)
+let otaToastKey = '';      // outcome already announced (single toast)
+
+const OTA_WHY = {
+  state: 'Stop the stove (system button): it never installs during a burn.',
+  temp:  'The stove is cooling down — installs below 50 °C.',
+  door:  'Close the firebox door and the loading trapdoors.',
+  hours: 'Installation only happens between 08:00 and 21:00.',
+  busy:  'The stove is finishing an action…',
+  wifi:  'The stove is waiting for its Wi-Fi connection.',
+  heap:  'The stove is busy, retrying in a moment.',
+};
+const OTA_CHECK_EN = { up: 'reboots', exp: 'expansion board', tc: 'thermocouple',
+  cred: 'credentials', heap: 'memory', net: 'internet connection', reset: 'unexpected reset', doors: 'doors' };
+// last.st = "up:ok exp:ok tc:fail … fail:tc,net": keep only the list after "fail:".
+function otaChecks(st) {
+  const m = String(st).match(/fail:([a-z,]+)/);
+  return (m ? m[1] : String(st)).split(/[\s,;]+/).filter(Boolean)
+    .map(w => OTA_CHECK_EN[w.replace(/[^a-z]/g, '')] || w).join(', ');
+}
+function otaVer(v, b) { return (v ? v : 'version') + (b ? ' (build ' + b + ')' : ''); }
+const otaPending = d => !!d && d.avail > d.build;
+const otaRunning = d => !!d && ['wait_idle', 'downloading', 'staged', 'rebooting', 'trial'].includes(d.state);
+
+function applyOta(payload) {
+  try { otaStatus = JSON.parse(payload); } catch (_) { return; }
+  const d = otaStatus, last = d.last || {};
+  // Final outcome: a single toast, once per build and outcome.
+  const key = d.state === 'confirmed' ? 'ok' + d.build : d.state === 'rolled_back' ? 'ko' + last.build : '';
+  if (key && key !== otaToastKey && stoveLive()) {
+    otaToastKey = key;
+    showToast(d.state === 'confirmed' ? 'Stove firmware updated ✓'
+                                      : 'Update rolled back — the stove is on the previous version');
+  }
+  renderOta();
+}
+
+function otaOpen()  { document.getElementById('ota-modal').classList.add('show'); renderOta(); }
+function otaClose() { document.getElementById('ota-modal').classList.remove('show'); }
+
+function otaSend(cmd, toast) {
+  if (!publish('cmd/ota', cmd)) return false;
+  otaSentMs = Date.now();
+  if (toast) showToast(toast);
+  renderOta();
+  setTimeout(renderOta, 4100);
+  return true;
+}
+function otaInstall() { if (otaSend('install', 'Update started — the stove takes it from here')) otaClose(); }
+function otaCancel()  { if (otaSend('cancel', 'Update cancelled')) otaClose(); }
+function otaCheck()   { otaSend('check', 'Checking for an update…'); }
+
+function renderOta() {
+  const d = otaStatus;
+  const live = stoveLive();
+  const busySend = Date.now() - otaSentMs < 4000;
+  const last = (d && d.last) || {};
+  const failed = !!d && d.state === 'rolled_back';
+
+  // ── Pill ──
+  // Offline, a retained state may be old: hide it, except during the install
+  // reboot and trial (the stove is offline by nature then).
+  const badge = document.getElementById('ota-badge');
+  const btxt  = document.getElementById('ota-badge-txt');
+  const showBadge = !!d && (otaRunning(d) || failed || otaPending(d)) &&
+                    (live || ['rebooting', 'trial'].includes(d.state));
+  badge.classList.toggle('show', showBadge);
+  badge.classList.toggle('busy', otaRunning(d));
+  badge.classList.toggle('bad', failed);
+  btxt.textContent = !d ? '' :
+      d.state === 'downloading' ? 'Update ' + (d.pct || 0) + ' %'
+    : ['rebooting', 'trial'].includes(d.state) ? 'Installing…'
+    : otaRunning(d) ? 'Updating…'
+    : failed ? 'Update failed'
+    : 'Update';
+  if (!showBadge) otaClose();
+
+  // ── Settings › Stove firmware ──
+  document.getElementById('ota-settings').style.display = d ? '' : 'none';
+  document.getElementById('ota-settings-div').style.display = d ? '' : 'none';
+  if (d) {
+    document.getElementById('ota-cur').textContent = 'Installed: ' + otaVer(d.ver, d.build);
+    document.getElementById('ota-cur-sub').textContent = otaPending(d)
+      ? 'New version available: ' + otaVer(d.aver, d.avail)
+      : (d.state === 'idle' || d.state === 'confirmed') ? 'Up to date' : '';
+    const cb = document.getElementById('ota-check-btn');
+    const offer = otaPending(d) && ['idle', 'available'].includes(d.state);
+    cb.textContent = offer ? 'View' : 'Check';
+    cb.onclick = offer ? otaOpen : otaCheck;
+    cb.disabled = busySend || !['idle', 'available', 'rolled_back', 'confirmed'].includes(d.state);
+  }
+
+  // ── Window (only when open) ──
+  const modal = document.getElementById('ota-modal');
+  if (!d || !modal.classList.contains('show')) return;
+  const title = document.getElementById('ota-title');
+  const msg   = document.getElementById('ota-msg');
+  const notes = document.getElementById('ota-notes');
+  const bar   = document.getElementById('ota-bar');
+  const act   = document.getElementById('ota-actions');
+  notes.style.display = 'none';
+  bar.style.display = 'none';
+  act.innerHTML = '';
+  const btn = (cls, text, fn) => {
+    const b = document.createElement('button');
+    b.className = 'btn ' + cls; b.textContent = text; b.onclick = fn; b.disabled = busySend && fn !== otaClose;
+    act.appendChild(b);
+  };
+  const why = d.why && OTA_WHY[d.why] ? OTA_WHY[d.why] : '';
+
+  switch (d.state) {
+    case 'downloading':
+      title.textContent = 'Downloading the update';
+      msg.textContent = 'The stove keeps running normally. It installs the update once it is stopped, cold and the doors are closed.';
+      bar.style.display = '';
+      document.getElementById('ota-bar-fill').style.width = (d.pct || 0) + '%';
+      btn('btn-gray', 'Cancel update', otaCancel);
+      btn('btn-brown', 'Close', otaClose);
+      break;
+    case 'wait_idle':
+    case 'staged':
+      title.textContent = d.state === 'staged' ? 'Update ready to install' : 'Preparing the update';
+      msg.textContent = why || (d.state === 'staged'
+        ? 'All conditions are met: installation starts in a few minutes.'
+        : 'The download starts as soon as the stove is still.');
+      btn('btn-gray', 'Cancel update', otaCancel);
+      btn('btn-brown', 'Close', otaClose);
+      break;
+    case 'rebooting':
+    case 'trial':
+      title.textContent = 'Installing';
+      msg.textContent = d.state === 'rebooting'
+        ? 'The stove is restarting on the new version. Do not power it off.'
+        : 'The stove is checking everything works (1–5 minutes). If something fails it rolls back by itself.';
+      btn('btn-brown', 'Close', otaClose);
+      break;
+    case 'rolled_back':
+      title.textContent = 'Update rolled back by the stove';
+      msg.textContent = 'The new version failed its checks: the stove went back to '
+        + otaVer(d.ver, d.build) + ' and runs normally. It will retry once by itself.'
+        + (last.st ? ' (Failed check: ' + otaChecks(last.st) + ')' : '');
+      btn('btn-brown', 'OK', otaClose);
+      break;
+    default:   // idle / available / confirmed with a newer version waiting
+      title.textContent = 'Update available';
+      msg.textContent = 'New stove firmware: ' + otaVer(d.aver, d.avail) + '. '
+        + 'The stove downloads it, then installs it once stopped, cold (below 50 °C) and with the doors closed. '
+        + 'It does not relight by itself afterwards.';
+      if (d.notes) { notes.textContent = d.notes; notes.style.display = ''; }
+      if (d.err) msg.textContent += ' (Previous attempt: ' + d.err + '.)';
+      btn('btn-gray', 'Later', otaClose);
+      btn('btn-brown', 'Install', otaInstall);
+  }
+}
 
 function adjustRoom(delta) {
   roomTemp = Math.min(23, Math.max(18, (isNaN(roomTemp) ? 20 : roomTemp) + delta));
@@ -1586,8 +2150,10 @@ function updateLogCount(side) {
   const val = prompt('Log count for ' + (side==='l'?'Left':'Right') + ' cartridge (0–6):', cur === '—' ? '0' : cur);
   if (val === null) return;
   const n = Math.min(6, Math.max(0, parseInt(val) || 0));
+  // The prompt can stay open a long time: if the stove dropped meanwhile,
+  // don't show a count it never received.
+  if (!publish('cmd/log_level_' + mapSide(side), n)) return;
   if (side === 'l') logL = n; else logR = n;
-  publish('cmd/log_level_' + mapSide(side), n);
   renderBars(side === 'l' ? 'left' : 'right', n);
   document.getElementById(id).textContent = n + ' logs';
   calcBurnTime();
@@ -1613,7 +2179,7 @@ function calcBurnTime() {
 // ============================================================
 function simulateInsertion() {
   if (!confirm('Trigger a real insertion sequence on the stove?')) return;
-  publish('cmd/insert', mapSide(techSide));
+  if (!publish('cmd/insert', mapSide(techSide))) return;
   showToast('Insertion triggered — ' + (techSide === 'l' ? 'Left' : 'Right') + ' side');
 }
 
@@ -1638,12 +2204,12 @@ function selectSide(s) {
 }
 
 function techUnlockDoor() {
-  publish('cmd/door_' + mapSide(techSide), '1');
+  if (!publish('cmd/door_' + mapSide(techSide), '1')) return;
   showToast('Unlocking ' + (techSide === 'l' ? 'Left' : 'Right') + ' door…');
 }
 
 function techRewind() {
-  publish('cmd/motor_home', mapSide(techSide));
+  if (!publish('cmd/motor_home', mapSide(techSide))) return;
   showToast('Rewinding ' + (techSide === 'l' ? 'Left' : 'Right') + ' cartridge…');
 }
 
@@ -1718,21 +2284,27 @@ function applyTechState(d) {
 }
 
 function setSilenceMode(on) {
+  if (!publish('cmd/silence', on ? '1' : '0')) {
+    document.getElementById('silence-toggle').checked = !on;
+    return;
+  }
   lockField('silence_mode');
-  publish('cmd/silence', on ? '1' : '0');
   document.getElementById('silence-icon').classList.toggle('active', on);
   showToast(on ? 'Silence mode ON — insertions paused' : 'Silence mode OFF');
 }
 
 function setBeeperEn(enabled) {
+  if (!publish('cmd/beeper', enabled ? '1' : '0')) {
+    document.getElementById('tog-beeper').checked = !enabled;
+    return;
+  }
   lockField('beeper');
-  publish('cmd/beeper', enabled ? '1' : '0');
 }
 
 function setFanMode(isManual) {
+  if (!publish('cmd/fan_mode', isManual ? 'manual' : 'auto')) return;
   lockField('fan_mode');
   techFanManual = isManual;
-  publish('cmd/fan_mode', isManual ? 'manual' : 'auto');
   document.getElementById('fan-mode-auto').classList.toggle('active',   !isManual);
   document.getElementById('fan-mode-manual').classList.toggle('active',  isManual);
   document.getElementById('fan-manual-ctrls').style.display = isManual ? 'flex' : 'none';
@@ -1741,57 +2313,69 @@ function setFanMode(isManual) {
 function applyFanSpeeds() {
   const m = Math.min(100, Math.max(0, parseInt(document.getElementById('fan-main-val').value)    || 0));
   const c = Math.min(100, Math.max(0, parseInt(document.getElementById('fan-cooling-val').value) || 0));
+  if (!publish('cmd/fan_main', String(m))) return;
+  publish('cmd/fan_cooling', String(c));
   lockField('fan_main');    // prevent MQTT from overwriting inputs for 4 s
   lockField('fan_cooling');
-  publish('cmd/fan_main',    String(m));
-  publish('cmd/fan_cooling', String(c));
   showToast('Fan speeds applied');
 }
 
 function setAutoSP(isAuto) {
+  if (!publish('cmd/auto_setpoint', isAuto ? '1' : '0')) {
+    document.getElementById('tog-auto-setpoint').checked = !isAuto;
+    return;
+  }
   lockField('auto_setpoint');
   techAutoSP = isAuto;
-  publish('cmd/auto_setpoint', isAuto ? '1' : '0');
   document.getElementById('setpoint-manual-ctrls').style.display = isAuto ? 'none' : 'block';
 }
 
 function applySetpoint() {
   const sp = parseInt(document.getElementById('tech-setpoint-input').value) || 325;
-  publish('cmd/setpoint', String(sp));
+  if (!publish('cmd/setpoint', String(sp))) return;
   showToast('Setpoint → ' + sp + '°C');
 }
 
 function setAutoInsertEn(enabled) {
+  if (!publish('cmd/auto_insert_en', enabled ? '1' : '0')) {
+    document.getElementById('tog-auto-insert').checked = !enabled;
+    return;
+  }
   lockField('auto_insert');
   techAutoInsertOn = enabled;
-  publish('cmd/auto_insert_en', enabled ? '1' : '0');
   const mb = document.getElementById('manual-insert-btn');
   if (mb) mb.style.display = enabled ? 'none' : '';
   showToast('Auto insertion ' + (enabled ? 'enabled' : 'disabled'));
 }
 
 function setMaxTempEnabled(enabled) {
+  if (!publish('cmd/max_temp', enabled ? '1' : '0')) {
+    document.getElementById('tog-max-temp').checked = !enabled;
+    return;
+  }
   lockField('max_temp_prot');
-  publish('cmd/max_temp', enabled ? '1' : '0');
   document.getElementById('max-temp-val-row').style.display = enabled ? 'block' : 'none';
 }
 
 function applyMaxTemp() {
   const val = parseInt(document.getElementById('max-temp-threshold').value) || 500;
-  publish('cmd/max_temp_val', String(val));
+  if (!publish('cmd/max_temp_val', String(val))) return;
   showToast('Max temp threshold \u2192 ' + val + '\u00b0C');
 }
 
 function setEcoMode(enabled) {
+  if (!publish('cmd/eco_mode', enabled ? '1' : '0')) {
+    document.getElementById('tog-eco-mode').checked = !enabled;
+    return;
+  }
   lockField('eco_mode');
-  publish('cmd/eco_mode', enabled ? '1' : '0');
   document.getElementById('normal-floor-row').style.display = enabled ? 'none' : 'block';
   showToast('Eco mode ' + (enabled ? 'ON \uD83C\uDF3F' : 'OFF'));
 }
 
 function applyNormalFloor() {
   const val = Math.min(70, Math.max(0, parseInt(document.getElementById('normal-floor-val').value) || 65));
-  publish('cmd/normal_floor', String(val));
+  if (!publish('cmd/normal_floor', String(val))) return;
   showToast('Normal cruise floor \u2192 ' + val + '%');
 }
 
@@ -1801,8 +2385,11 @@ function applyNormalFloor() {
 // Delete this section together with the Technical-mode markup and the
 // status/airbreak handler once the values are hardcoded in the firmware.
 function setAirBreakEn(enabled) {
+  if (!publish('cmd/airbreak_en', enabled ? '1' : '0')) {
+    document.getElementById('tog-airbreak').checked = !enabled;
+    return;
+  }
   lockField('airbreak_en');
-  publish('cmd/airbreak_en', enabled ? '1' : '0');
   document.getElementById('airbreak-rows').style.opacity = enabled ? '1' : '.45';
   showToast('Air-break ' + (enabled ? 'ON' : 'OFF'));
 }
@@ -1814,8 +2401,8 @@ function applyAirBreak() {
   document.getElementById('airbreak-pct').value  = pct;
   document.getElementById('airbreak-hold').value = hold;
   document.getElementById('airbreak-time').value = time;
+  if (!publish('cmd/airbreak_pct', String(pct))) return;
   lockField('airbreak_pct'); lockField('airbreak_hold'); lockField('airbreak_time');
-  publish('cmd/airbreak_pct',  String(pct));
   publish('cmd/airbreak_hold', String(hold));
   publish('cmd/airbreak_time', String(time));
   showToast('Air-break \u2192 ' + pct + '% for ' + time + 's after ' + hold + 's high');
@@ -1913,9 +2500,13 @@ let motorCustomOpen = false; // toggle switched on locally, before any Apply
 function setMotorCustom(on) {
   motorCustomOpen = on;
   if (!on && motorCfg && motorCfg.custom) {
+    if (!publish('cmd/motor_cfg', 'reset')) {
+      document.getElementById('tog-motor-custom').checked = true;
+      motorCustomOpen = true;
+      return;
+    }
     motorCfgSent = null;
     motorCfg.custom = false;   // don't bounce the toggle back on before the echo lands
-    publish('cmd/motor_cfg', 'reset');
     showToast('Motor speed \u2192 default');
   }
   showMotorCustom();
@@ -1950,8 +2541,10 @@ function applyMotorCfg() {
     el.value = dec;
   }
   motorCfgHint();
+  // motorCfgSent is what the echo is compared against to spot a refusal: only
+  // record it once the command really left.
+  if (!publish('cmd/motor_cfg', fwd + ',' + rew + ',' + acc + (hasSoft ? ',' + soft : '') + (hasDec ? ',' + dec : ''))) return;
   motorCfgSent = { fwd, rew, acc, soft, dec, at: Date.now() };
-  publish('cmd/motor_cfg', fwd + ',' + rew + ',' + acc + (hasSoft ? ',' + soft : '') + (hasDec ? ',' + dec : ''));
   showToast('Motor \u2192 fwd ' + fwd + ' Hz, rewind ' + rew + ' Hz, accel ' + acc
     + (hasDec ? ', decel ' + (dec || 'same') : '') + (hasSoft ? ', soft start ' + soft : ''));
 }
@@ -1962,8 +2555,8 @@ function resetMotorCfg() {
       + ' Hz, rewind ' + motorCfg.def_rew + ' Hz, accel ' + motorCfg.def_acc
       + (motorCfg.dec !== undefined ? ', decel ' + (motorCfg.def_dec || 'same as accel') : '')
       + (motorCfg.soft !== undefined ? ', soft start ' + motorCfg.def_soft : '') + ')?')) return;
+  if (!publish('cmd/motor_cfg', 'reset')) return;
   motorCfgSent = null;
-  publish('cmd/motor_cfg', 'reset');
   showToast('Motor speed \u2192 defaults');
 }
 
@@ -2006,7 +2599,7 @@ function applyPistonTrim() {
   };
   const l = clamp('piston-trim-l'), r = clamp('piston-trim-r');
   pistonTrimHint();
-  publish('cmd/piston_trim', l + ',' + r);
+  if (!publish('cmd/piston_trim', l + ',' + r)) return;
   showToast('Pull trim \u2192 left ' + (l >= 0 ? '+' : '') + l + ' ms, right ' + (r >= 0 ? '+' : '') + r + ' ms');
 }
 
@@ -2014,7 +2607,7 @@ function resetPistonTrim() {
   if (!pistonTrim) return;
   if (!confirm('Reset the pull trim to the firmware defaults (left ' + pistonTrim.def_l
       + ' ms, right ' + pistonTrim.def_r + ' ms)?')) return;
-  publish('cmd/piston_trim', 'reset');
+  if (!publish('cmd/piston_trim', 'reset')) return;
   showToast('Pull trim \u2192 defaults');
 }
 
@@ -2070,14 +2663,14 @@ function applyMotorCfg_status(d) {
 function techMotor(dir) {
   const steps = parseInt(document.getElementById('motor-steps').value) || 200;
   // Payload format: "<side>:<steps>"  e.g. "l:200"
-  publish('cmd/motor_' + dir, mapSide(techSide) + ':' + String(steps));
+  if (!publish('cmd/motor_' + dir, mapSide(techSide) + ':' + String(steps))) return;
   const sideName = techSide === 'l' ? 'Left' : 'Right';
   showToast('Motor ' + dir + ' — ' + steps + ' steps (' + sideName + ')');
 }
 
 function techPiston(action) {
   // Payload: mapped side — so firmware knows which physical side to operate
-  publish('cmd/piston_' + action, mapSide(techSide));
+  if (!publish('cmd/piston_' + action, mapSide(techSide))) return;
   const labels = { extend:'Extend', retract:'Retract', stop:'Stop', tare:'Tare' };
   const sideName = techSide === 'l' ? 'Left' : 'Right';
   showToast('Piston ' + (labels[action] || action) + ' — ' + sideName);
@@ -2086,20 +2679,20 @@ function techPiston(action) {
 function techInsert() {
   const sideName = techSide === 'l' ? 'Left' : 'Right';
   if (!confirm('Trigger insertion on the ' + sideName + ' side?')) return;
-  publish('cmd/insert', mapSide(techSide));
+  if (!publish('cmd/insert', mapSide(techSide))) return;
   showToast('Insertion triggered — ' + sideName + ' side');
 }
 
 function techReset() {
   if (!confirm('Restart the ESP32 controller?')) return;
-  publish('cmd/reset', '1');
+  if (!publish('cmd/reset', '1')) return;
   showToast('ESP32 restarting…');
 }
 
 function setSimTemp() {
   const t = parseFloat(document.getElementById('sim-temp-val').value);
   if (isNaN(t) || t < 0 || t > 1000) { showToast('Enter 0–1000 °C'); return; }
-  publish('cmd/input_temp', String(t));
+  if (!publish('cmd/input_temp', String(t))) return;
   showToast('Sim temp → ' + t + '°C');
 }
 
@@ -2177,8 +2770,8 @@ function saveAlerts() {
   }
   if (!anyEnabled) { alert('At least one alert must be enabled.'); return; }
   localStorage.setItem(LS_ALERTS, JSON.stringify(alerts));
-  publish('cmd/alert_cfg', JSON.stringify(alerts));
-  alert('Alerts saved.');
+  if (!publish('cmd/alert_cfg', JSON.stringify(alerts))) return;
+  showToast('Alerts saved');
 }
 
 // ============================================================
@@ -2192,7 +2785,7 @@ function replaceJoint() {
   }
   if (!confirm('Open trapdoor for joint replacement (5 seconds)?')) return;
   const side = faultSide || 'l';
-  publish('cmd/door_' + side, '1');
+  if (!publish('cmd/door_' + side, '1')) return;
   setTimeout(() => publish('cmd/door_' + side, '0'), 5000);
 }
 
@@ -2216,11 +2809,11 @@ function saveHouseParamsLocal() {
 
 function saveHouseParams() {
   saveHouseParamsLocal();
-  publish('cmd/house_params', JSON.stringify({
+  if (!publish('cmd/house_params', JSON.stringify({
     size: document.getElementById('house-size').value,
     insulation
-  }));
-  alert('House parameters saved.');
+  }))) return;
+  showToast('House parameters saved');
 }
 
 // ============================================================
@@ -2234,8 +2827,7 @@ function saveRoomSensorConfig() {
     showToast('Invalid format — MAC (12) + key (32) = 44 hex characters, got ' + hex.length);
     return;
   }
-  if (!client || !client.connected) { alert('Not connected to broker'); return; }
-  publish('cmd/room_sensor_cfg', hex);   // not retained — the key must not sit on the broker
+  if (!publish('cmd/room_sensor_cfg', hex)) return;   // not retained — the key must not sit on the broker
   input.value = '';
   showToast('Sensor sent — waiting for the stove to confirm…');
 }
@@ -2286,25 +2878,28 @@ function toggleOptions() {
 }
 
 function setSchedEnabled(on) {
+  // cmd/schedule_en is NOT retained, so it goes through publish(), which refuses
+  // while the stove is not live — the toggle then snaps back to the known state.
+  if (!publish('cmd/schedule_en', on ? '1' : '0')) {
+    document.getElementById('tog-sched-enable').checked = schedEnabled;
+    return;
+  }
   schedEnabled = on;
   lockField('sched_enabled');
   localStorage.setItem(LS_SCHED_EN, on ? '1' : '0');
   document.getElementById('sched-badge').classList.toggle('active', on);
   updateSchedStatus();
-  if (client && client.connected) {
-    client.publish(prefix + '/cmd/schedule_en', on ? '1' : '0', { qos:1 });
-    if (on) {
-      // Push the current curve so the firmware definitely has it, and keep it as
-      // the retained copy every other phone loads on connect.
-      client.publish(prefix + '/schedule', JSON.stringify(schedTemps), { qos:1, retain:true });
-    }
-    // NOTE: we intentionally do NOT clear the retained `schedule` on disable.
-    // The curve (T1@00h, T2@02h, …) is the only cross-phone copy of the profile —
-    // wiping it meant the next phone to open fell back to a flat default and could
-    // then re-upload that blank curve. The firmware no longer re-arms itself from
-    // the retained schedule (enable is owned solely by cmd/schedule_en + NVS), so
-    // leaving the curve retained is safe and preserves the user's profile.
+  if (on) {
+    // Push the current curve so the firmware definitely has it, and keep it as
+    // the retained copy every other phone loads on connect.
+    client.publish(prefix + '/schedule', JSON.stringify(schedTemps), { qos:1, retain:true });
   }
+  // NOTE: we intentionally do NOT clear the retained `schedule` on disable.
+  // The curve (T1@00h, T2@02h, …) is the only cross-phone copy of the profile —
+  // wiping it meant the next phone to open fell back to a flat default and could
+  // then re-upload that blank curve. The firmware no longer re-arms itself from
+  // the retained schedule (enable is owned solely by cmd/schedule_en + NVS), so
+  // leaving the curve retained is safe and preserves the user's profile.
   updateSchedStatus();
 }
 
